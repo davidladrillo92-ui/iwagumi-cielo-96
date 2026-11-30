@@ -1,5 +1,6 @@
 """RECOVERY3.9 audits UI/status only; freeze3.8 maintenance plus engine, BLE and3.7 storage."""
 from pathlib import Path
+from smooth317_scope import legacy_worker_bytes
 import json,hashlib
 f=json.loads(Path('tests/fixtures/maintenance_3_9_frozen_sha256.json').read_text())
 s=Path('src/main.cpp').read_text()
@@ -7,8 +8,13 @@ s=Path('src/main.cpp').read_text()
 # Historical pins remain in the fixture; all other ranges/files retain their old checks.
 authorized=json.loads(Path('tests/fixtures/dev2_authorized_ranges_sha256.json').read_text())
 assert set(authorized)=={'lighting','ble','reconnect','disconnect','worklight_3_8_admission'}
+smooth=json.loads(Path("tests/fixtures/smooth317_authorized_ranges.json").read_text())
+assert set(smooth)=={"program","lighting","ble"}
 for r in f['ranges']:
     part=s[s.index(r['start']):s.index(r['end'],s.index(r['start']))]
+    if r['name'] in smooth:
+        assert hashlib.sha256(part.encode()).hexdigest()==smooth[r['name']],r['name']
+        continue
     if r['name'] in authorized:
         assert hashlib.sha256(part.encode()).hexdigest()==authorized[r['name']],r['name']
         continue
@@ -88,7 +94,7 @@ for p,h in f['files'].items():
         assert code.count(observer)==1
         raw=code.replace(observer,'').encode()
     if p=='src/cielo_ble_worker.cpp':
-        worker=raw.decode()
+        worker=legacy_worker_bytes(raw).decode()
         fast=' BLEScanResults result=scan->start(2,false);'
         assert worker.count(fast)==1, 'BLE discovery fast-first marker missing'
         worker=worker.replace(fast, ' BLEScanResults result=scan->start(5,false);')

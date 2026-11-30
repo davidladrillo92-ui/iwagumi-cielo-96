@@ -1,10 +1,11 @@
 """Pin unchanged firmware files and assert DEV2 integration points, not hardware validation."""
 from pathlib import Path
+from smooth317_scope import legacy_worker_bytes
 import json,hashlib
 s=Path('src/main.cpp').read_text()
 f=json.loads(Path('tests/fixtures/dev2_protected_sha256.json').read_text())
 for n,h in f.items():
- if n not in {"include/cielo_history314.h","src/cielo_ui.cpp","web/interfaz_r4.html"}:assert hashlib.sha256(Path(n).read_bytes()).hexdigest()==h,n
+ if n not in {"include/cielo_history314.h","src/cielo_ui.cpp","web/interfaz_r4.html"}:assert hashlib.sha256(legacy_worker_bytes(Path(n).read_bytes()) if n=="src/cielo_ble_worker.cpp" else Path(n).read_bytes()).hexdigest()==h,n
 for token in ('isolated315[0].loss(millis())','isolated315[1].loss(millis())','isolated315[d].dispatch(cmd.sequence)',
  'isolated315[device].complete(res.sequence,matched,res.success,now,urgentOff315)',
  'if(matched&&urgentOff315&&!offEvidence315','if(autoApply315&&isolated315[d].waiting&&!(d==0&&pvOffObligation))',

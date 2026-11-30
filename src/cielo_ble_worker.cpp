@@ -1,5 +1,6 @@
 #include "cielo_ble_worker.h"
 #include "cielo_codec.h"
+#include "cielo_smooth317.h"
 #include "cielo_ble_match.h"
 #include <BLEDevice.h>
 #include <BLEUtils.h>
@@ -20,6 +21,7 @@ struct Target {
  BLEClient* client=nullptr;
  BLERemoteCharacteristic* writer=nullptr;
  bool manualEntered=false;
+ bool chLevelsKnown317=false;uint8_t chRed317=0;
  bool pvOn=false;
 };
 Target targets[2]={{codec::PV_NAME,codec::PV_SVC,codec::PV_TX},
@@ -94,7 +96,7 @@ void releaseTarget(uint8_t device,bool userRequested){
   PhaseCounters& metrics=phaseCounters[device];metrics.disconnect_count++;
   metricTime(metrics.disconnect_last,metrics.disconnect_max,millis()-started);
  }
- t.writer=nullptr;t.manualEntered=false;t.pvOn=false;
+ t.writer=nullptr;t.manualEntered=false;t.chLevelsKnown317=false;t.pvOn=false;
  // Mantener direccion/tipo aprendidos para evitar scan de 5s en cada orden;
  // ante un fallo real de conexion se invalida en connect().
  shared[device].connected=false;
@@ -114,7 +116,7 @@ void reconcileLinks(){
       unexpectedLoss[device].fetch_add(1);lastUnexpectedLoss[device].store(millis());
      }
     }
-   shared[device].connected=false;t.writer=nullptr;t.manualEntered=false;t.pvOn=false;
+   shared[device].connected=false;t.writer=nullptr;t.manualEntered=false;t.chLevelsKnown317=false;t.pvOn=false;
   }else shared[device].connected=t.writer!=nullptr;
   if(t.client&&t.client->cieloConnectPending()){
    if(!shared[device].pendingSince)shared[device].pendingSince=millis();
@@ -173,7 +175,7 @@ bool connect(Target& t,const char*&err){
   shared[&t==&targets[0]?0:1].connected=true;
   return true;
  }
- t.writer=nullptr;t.manualEntered=false;t.pvOn=false;
+ t.writer=nullptr;t.manualEntered=false;t.chLevelsKnown317=false;t.pvOn=false;
  if(t.client&&t.client->cieloConnectPending()){err="BLE_CONNECT_CLEANUP_PENDING";return false;}
  if(!locate(t)){err="BLE_DEVICE_NOT_FOUND";return false;}
  if(!t.client){t.client=BLEDevice::createClient();if(t.client)t.client->setClientCallbacks(&linkCallbacks[&t==&targets[0]?0:1]);}
@@ -252,15 +254,22 @@ bool sendCh(const cielo::ble::Command& c,const char*&err){
  }
  if(!t.manualEntered){
   if(!codec::ch_manual_prelude(chMessageId,frame,sizeof(frame),size)){err="CH_PRELUDE_ENCODE";return false;}
-  if(!put(t,frame,size,err))return false;t.manualEntered=true;
+  if(!put(t,frame,size,err))return false;
+  t.manualEntered=true;
  }
  const uint8_t levels[3]={c.r,c.g,c.b};
- for(uint8_t channel=0;channel<3;channel++){
+ // Only use fully accepted previous RGB to choose frame order. Always transmit
+ // all three channels, preserving reassertion and recovery semantics of 3.15.
+ const bool known=t.chLevelsKnown317;const uint8_t oldRed=t.chRed317;
+ t.chLevelsKnown317=false;
+ for(uint8_t slot=0;slot<3;slot++){
+  const uint8_t channel=smooth317::channelAt(known,oldRed,c.r,slot);
   if(!codec::ch_manual(channel,levels[channel],chMessageId,frame,sizeof(frame),size)){
    err="CH_RGB_ENCODE";return false;
   }
   if(!put(t,frame,size,err))return false;
  }
+ t.chRed317=c.r;t.chLevelsKnown317=true;
  return true;
 }
 void scanDiscover(){
@@ -304,7 +313,7 @@ void probeGATT(uint8_t device){
  // Si CIELO conserva una conexion anterior de prueba manual, soltarla antes
  // de realizar la sonda para no iniciar otra conexion encima.
  if(t.client && t.client->isConnected())t.client->disconnect();
- t.writer=nullptr;t.manualEntered=false;
+ t.writer=nullptr;t.manualEntered=false;t.chLevelsKnown317=false;
  if(!locate(t)){
   reason="BLE_DEVICE_NOT_FOUND";
  }else{

@@ -1,10 +1,11 @@
 """Verify exact DEV2 protected bytes, scope, and compile extracted runtime trend serializer."""
 from pathlib import Path
+from smooth317_scope import legacy_worker_bytes
 import json,hashlib,subprocess,tempfile
 s=Path('src/main.cpp').read_text();fixture=json.loads(Path('tests/fixtures/dev2_protected_sha256.json').read_text())
 excepted={'include/cielo_history314.h','src/cielo_ui.cpp','web/interfaz_r4.html'}
 for name,digest in fixture.items():
- if name not in excepted:assert hashlib.sha256(Path(name).read_bytes()).hexdigest()==digest,name
+ if name not in excepted:assert hashlib.sha256(legacy_worker_bytes(Path(name).read_bytes()) if name=="src/cielo_ble_worker.cpp" else Path(name).read_bytes()).hexdigest()==digest,name
 assert len(fixture)==67
 report=s[s.index('static void diagnosticJson(){'):s.index('static void submitPv',s.index('static void diagnosticJson(){'))]
 assert 'reportClockTrusted' not in s[:s.index('static void diagnosticJson(){')]

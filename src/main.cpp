@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "cielo_smooth317.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
@@ -75,7 +76,7 @@ SET_LOOP_TASK_STACK_SIZE(CIELO_LOOP_STACK_BYTES);
 #define CIELO_ENABLE_OTA 1 // OTA LAN sin clave; conserva compatibilidad, integridad y retorno de arranque
 #endif
 
-static constexpr const char* VERSION="11.1.0-RC5-RECOVERY3.15-CANDIDATE";
+static constexpr const char* VERSION="11.1.0-RC5-RECOVERY3.17-AUDITED-CANDIDATE";
 static constexpr const char* CIELO_TZ="CET-1CEST,M3.5.0,M10.5.0/3";
 enum class TracePhase : uint32_t {
  Unknown=0, Setup=10, Nvs=20, Profile=30, WifiInit=40, Clock=50,
@@ -293,6 +294,11 @@ static const char* chSafetyName(){
  return "CONTROL_CEDIDO";
 }
 static uint32_t pezManualUntil=0,chiManualUntil=0;
+static cielo96::smooth317::Planner smooth317;
+static cielo96::smooth317::Gate smoothGate317;
+static bool smoothManual30=false,smoothEvalSeen317=false;
+static uint32_t smoothEvalAt317=0;
+static bool smoothTransition317=false;
 static uint32_t lastScheduleAt=0,lastWiFiAttempt=0,lastStatusAt=0,otaBytes=0,otaLastChunkAt=0;
 static uint32_t lastPvDesiredAt=0,lastChDesiredAt=0;
 static cielo96::worklight::Session workLight;
@@ -580,8 +586,8 @@ static String pointsCh(){String s;s.reserve(profile.chCount*20);
  s+=String(p.minute)+','+String(p.r)+','+String(p.g)+','+String(p.b);
  }return s;
 }
-static cielo::PvValue programPv(){return timeOK()?(cadenceTrial15?cielo::atSecond(profile.pv,profile.pvCount,secondOfDay()):cielo::at(profile.pv,profile.pvCount,minuteOfDay())):cielo::PvValue{0,0,0,0};}
-static cielo::ChiValue programCh(){return timeOK()?(cadenceTrial15?cielo::atSecond(profile.ch,profile.chCount,secondOfDay()):cielo::at(profile.ch,profile.chCount,minuteOfDay())):cielo::ChiValue{0,0,0};}
+static cielo::PvValue programPv(){return timeOK()?(cielo96::smooth317::pv(profile.pv,profile.pvCount,secondOfDay())):cielo::PvValue{0,0,0,0};}
+static cielo::ChiValue programCh(){return timeOK()?(cielo96::smooth317::ch(profile.ch,profile.chCount,secondOfDay())):cielo::ChiValue{0,0,0};}
 
 static cielo96::worklight::Levels programLevels(){return {programPv(),programCh()};}
 static cielo::PvValue desiredPv(){return workLight.output(millis(),programLevels()).pv;}
@@ -880,6 +886,8 @@ static void saveBothCurves(){
 }
 static String cadenceJson(){
  String j="{\"interval_ms\":"+String(activeCadenceMs());
+ j+=",\"adaptive_policy\":\"SECOND_TARGET_10_15_30S\",\"evaluation_ms\":1000,\"change_gap_target_ms\":7500";
+ j+=",\"adaptive_accelerated\":"+String(smoothGate317.accelerated&&!smoothManual30?"true":"false");
  j+=",\"trial_active\":"+String(cadenceTrial15?"true":"false");
  j+=",\"trial_remaining_sec\":"+String(cadenceTrial15?(uint32_t)(cadenceEndsAt-millis())/1000UL:0);
  j+=",\"ticks_15s\":"+String(cadenceTicks15)+",\"ticks_30s\":"+String(cadenceTicks30);
@@ -897,8 +905,14 @@ static String cadenceJson(){
  return j;
 }
 static void cadenceSet(){
+ if(srv.arg("mode")=="auto"){
+  if(otaBusy||otaTxn.phase!=OtaPhase::Idle)return fail(423,"OTA activa");
+  cadenceTrial15=false;smoothManual30=false;smoothGate317=cielo96::smooth317::Gate{};
+  cadenceFallbackReason="Adaptativo: 120s de salud antes de acelerar";
+  return jsonSend(200,cadenceJson());
+ }
  if(srv.arg("mode")=="30"){
-  cadenceTrial15=false;cadenceFallbackReason="Restaurado manualmente a 30 s";
+  cadenceTrial15=false;smoothManual30=true;cadenceFallbackReason="Restaurado manualmente a 30 s";
   lastScheduleAt=millis()-30000UL;
   record("CADENCIA_30S","Ensayo de 15s detenido");return jsonSend(200,cadenceJson());
  }
@@ -910,7 +924,7 @@ static void cadenceSet(){
  if(!cielo96::curves::secondsModeSafe(true,!cieloWatchdogTripped&&snap.heartbeat_age_ms<5000UL,true,
        queue.busy()||cielo96::ble_request_queue_depth()>0,heap_caps_get_free_size(MALLOC_CAP_INTERNAL),0))
   return fail(423,"Memoria o Bluetooth insuficientes para 15 s");
- cadenceTrial15=true;cadenceEndsAt=millis()+1200000UL;
+ cadenceTrial15=true;smoothManual30=false;cadenceEndsAt=millis()+1200000UL;
  cadenceStartBleErrors=bleResultErrors;cadenceFallbackReason="Sin errores; ensayo 20 minutos";
  lastScheduleAt=millis()-30000UL;lastPvDesired=false;lastChDesired=false;
  record("CADENCIA_15S","Prueba limitada a 20 minutos, regreso automatico a 30s");
@@ -1438,6 +1452,10 @@ static cielo96::health314::Levels profileLevels314(uint8_t d,int minute){
  if(d){const auto v=cielo::at(profile.ch,profile.chCount,minute);return {v.r,v.g,v.b,0};}
  const auto v=cielo::at(profile.pv,profile.pvCount,minute);return {v.r,v.g,v.b,v.brightness};
 }
+static cielo96::health314::Levels profileCurrent317(uint8_t d){
+ if(d){const auto v=programCh();return {v.r,v.g,v.b,0};}
+ const auto v=programPv();return {v.r,v.g,v.b,v.brightness};
+}
 static uint32_t profileLitSamples314[2]{},profileOffSamples314[2]{},profileUnknownSamples314=0;
 static void profileStateSample314(){
  if(!clockEvidenceTrusted()||!cielo96::profileValid(profile)){++profileUnknownSamples314;return;}
@@ -1482,7 +1500,7 @@ static void profileDeliveryTick314(){
   auto& v=delivery314[d];
   if(!profileControl314(d)){v.invalidate();mismatchSince314[d]=0;continue;}
   if(!v.hasAck||!v.ackApplicable){mismatchSince314[d]=0;continue;}
-  const auto expected=profileLevels314(d,minuteOfDay());
+  const auto expected=profileCurrent317(d);
   if(cielo96::health314::equivalent(expected,v.ack,d==0)){
    if(mismatchSince314[d]){lastMismatchDuration314[d]=now-mismatchSince314[d];
     if(lastMismatchDuration314[d]>maxMismatch314[d])maxMismatch314[d]=lastMismatchDuration314[d];}
@@ -1507,6 +1525,7 @@ template<class Output> static void appendHealth314(Output& j,bool critical,bool 
  const bool observing=!currentBootMarkedHealthy||!bleReady||uptimeSeconds()<600;
  const bool clockTrusted=clockEvidenceTrusted();
  const bool criticalNow=critical||(!observing&&!clockTrusted);
+ j+=",\"smooth317\":{\"held_checks\":"+String(smooth317.held)+",\"pv_changes\":"+String(smooth317.changes[0])+",\"ch_changes\":"+String(smooth317.changes[1])+",\"min_gap_ms\":"+String(smooth317.minGap)+",\"gap_scope\":\"ALL_MATCHED_CHANGES_INCLUDING_SAFETY\",\"max_gap_ms\":"+String(smooth317.maxGap)+",\"accelerated\":"+String(smoothGate317.accelerated&&!smoothManual30?"true":"false")+",\"manual_30s\":"+String(smoothManual30?"true":"false")+",\"fallbacks\":"+String(smoothGate317.fallbacks)+"}";
  j+=",\"health_v2\":{\"state\":"+jsonQuote(summary(criticalNow,observing,warning));
  j+=",\"critical_now\":"+String(criticalNow?"true":"false")+",\"warning_now\":"+String(warning?"true":"false");
  j+=",\"historical_events_present\":"+String(historical?"true":"false");
@@ -1519,6 +1538,16 @@ template<class Output> static void appendHealth314(Output& j,bool critical,bool 
  j+=",\"margin_entries\":"+(valid?String(int32_t(stats.free_entries)-int32_t(reserve)):String("null"));
  j+=",\"optional_guard_extra_entries\":16,\"low_space_retry_ms\":1800000,\"diagnostic_deferred\":"+String(diagPressureDeferred?"true":"false");
  j+=",\"redundant_blob_writes_avoided\":"+String(diagBlobAvoided)+"}";
+ j+=",\"smooth_history317_fields\":[\"epoch\",\"uptime_ms32\",\"device_0_pv_1_ch\",\"gatt_duration_ms\",\"previous_known\",\"old_r\",\"old_g\",\"old_b\",\"old_brightness\",\"new_r\",\"new_g\",\"new_b\",\"new_brightness\"],\"smooth_history317\":[";
+ for(uint8_t i=0;i<smooth317.count;i++){
+  const auto& e=smooth317.history[(smooth317.head+24-smooth317.count+i)%24];
+  if(i)j+=",";
+  j+="["+String(e.epoch)+","+String(e.uptime)+","+String(e.device)+","+String(e.latency)+","+String(e.prior?1:0);
+  for(uint8_t k=0;k<4;k++)j+=","+String(e.old[k]);
+  for(uint8_t k=0;k<4;k++)j+=","+String(e.next[k]);
+  j+="]";
+ }
+ j+="]";
  j+=",\"trend\":{\"samples\":"+String(healthTrend314.samples)+",\"interval_ms\":900000,\"consecutive_required\":3";
  j+=",\"last_sample_age_ms\":"+(healthTrend314.samples?uptimeText(now-healthLastSample314):String("null"));
  j+=",\"flags_mask\":"+String(healthTrend314.flags)+",\"flags\":[";
@@ -1565,7 +1594,7 @@ template<class Output> static void appendHealth314(Output& j,bool critical,bool 
   j+=",\"slow_completed_ok\":"+String(b.recoveredSlow)+",\"slow_completed_failed\":"+String(b.failedSlow);
   j+=",\"matched_soft_timeouts_recovered\":"+String(b.matchedSoftTimeoutOk)+",\"matched_soft_timeouts_failed\":"+String(b.matchedSoftTimeoutFailed);
   j+=",\"recent_repeated_stable_slow\":"+String(b.recentWarning(now)?"true":"false")+"}";
-  const auto expected=profileKnown?profileLevels314(d,minute):Levels{};
+  const auto expected=profileKnown?profileCurrent317(d):Levels{};
   const auto before=profileKnown?profileLevels314(d,(minute+1435)%1440):Levels{};
   const auto after=profileKnown?profileLevels314(d,(minute+5)%1440):Levels{};
   const bool applicable=profileControl314(d)&&v.hasAck&&v.ackApplicable;
@@ -2785,7 +2814,7 @@ static void lightingTask(){
  }
  if(pezManual && (int32_t)(now-pezManualUntil)>=0)pezManual=false;
  if(chiManual && (int32_t)(now-chiManualUntil)>=0)chiManual=false;
- if(!cieloPvRun && !cieloChRun && !cieloChWasDriven && !pvOffObligation && !pvControlDesired)return;
+ if(!cieloPvRun && !cieloChRun && !cieloChWasDriven && !pvOffObligation && !pvControlDesired){smoothTransition317=false;return;}
  if(bleReady && !cieloWatchdogTripped &&
     cielo96::ble_worker_snapshot().heartbeat_age_ms>45000UL){
   isolated315[0].cancel();isolated315[1].cancel();
@@ -2819,7 +2848,7 @@ static void lightingTask(){
      queue.busy()&&worker.phase_age_ms>11000UL,
      heap_caps_get_free_size(MALLOC_CAP_INTERNAL),bleResultErrors-cadenceStartBleErrors);
    if((int32_t)(now-cadenceEndsAt)>=0||!safe){
-    cadenceTrial15=false;cadenceFallbacks++;
+    cadenceTrial15=false;smoothManual30=true;cadenceFallbacks++;
     cadenceFallbackReason=(int32_t)(now-cadenceEndsAt)>=0?"Ensayo 20 min terminado":"BLE, WiFi, OTA, cola o heap no seguros";
     lastPvDesired=false;lastChDesired=false;
     record("CADENCIA_RETORNO_30S",cadenceFallbackReason);
@@ -2827,7 +2856,12 @@ static void lightingTask(){
   }
   const uint32_t cadenceMs=workLight.active()?cielo96::worklight::TickMs:activeCadenceMs();
   const bool pvRetryDue315=isolated315[0].ready(now),chRetryDue315=isolated315[1].ready(now);
-  if(now-lastScheduleAt<cadenceMs && !pvOffObligation&&!pvRetryDue315&&!chRetryDue315)return;
+  const bool smoothMode=!workLight.active()&&!workLightPreparing&&!otaBusy&&otaTxn.phase==OtaPhase::Idle&&!rescueOpen&&
+    !lab.txArmed&&!lab.scanPending&&!lab.probePending&&!pezManual&&!chiManual;
+  const bool smoothEval=smoothMode&&(!smoothEvalSeen317||uint32_t(now-smoothEvalAt317)>=cielo96::smooth317::EvalMs);
+  if(smoothEval){smoothEvalSeen317=true;smoothEvalAt317=now;}
+  // The legacy 30s clock remains for diagnostics, maintenance and exceptional paths.
+  if(now-lastScheduleAt<cadenceMs && !pvOffObligation&&!pvRetryDue315&&!chRetryDue315&&!smoothEval)return;
   const bool cadenceDue=now-lastScheduleAt>=cadenceMs;
   if(cadenceDue){lastScheduleAt=now;
     const auto phase=cielo96::ble_worker_snapshot();
@@ -2845,7 +2879,7 @@ static void lightingTask(){
   }
   if(!bleRecoveryBootPvSafe)return;
  }
- if(!bleReady || !wifiCoexistReady() || rescueOpen){if(cadenceDue)cadenceDiagnostics.inhibited++;return;}
+ if(!bleReady || !wifiCoexistReady() || rescueOpen){if(smoothEval)smoothGate317.tick(now,false,bleResultErrors,bleSoftTimeouts);if(cadenceDue)cadenceDiagnostics.inhibited++;return;}
  if(cadenceDue)cadenceDiagnostics.evaluated++;
  const bool bleAlive=!cieloWatchdogTripped && (cielo96::ble_worker_snapshot().heartbeat_age_ms<15000UL);
  if(pvOffObligation && pvControlDesired && !otaBusy &&
@@ -2866,17 +2900,45 @@ static void lightingTask(){
   cieloPvRun=true;pvSafety=PvSafetyState::Degraded;lastPvDesired=false;
   record("PV_RECONECTANDO","RGB actual; no reproducir consignas obsoletas");
  }
- const int minute=minuteOfDay();
  const bool chWindow=true; // CIELO controla 24h, incluido RGB 0/0/0
+ int normalPick317=-1;
+ if(smoothEval){
+  const auto snap=cielo96::ble_worker_snapshot();
+  const bool safe=currentBootMarkedHealthy&&!otaCandidateBoot&&clockEvidenceTrusted()&&bleReady&&wifiCoexistReady()&&
+   !cieloWatchdogTripped&&snap.heartbeat_age_ms<5000UL&&!queue.stalled()&&
+   !isolated315[0].waiting&&!isolated315[1].waiting&&!pvDisconnectInterlock&&!customResumePending&&
+   !cieloChReturnPending&&!cieloChAwaitResponse&&!chSelectiveHold&&
+   heap_caps_get_free_size(MALLOC_CAP_INTERNAL)>=80000UL&&!(healthTrend314.flags&63U)&&
+   !stableLatency315[0].warning&&!stableLatency315[1].warning&&!stableLatency315[2].warning;
+  const bool fast=smoothGate317.tick(now,safe,bleResultErrors,bleSoftTimeouts)&&!smoothManual30;
+  const auto p=desiredPv();const auto c=desiredCh();
+  const unsigned pd=cielo96::smooth317::delta(p,prevPv),cd=cielo96::smooth317::delta(c,prevCh);
+  const bool pa=cieloPvRun&&!pvOffObligation&&!isolated315[0].waiting;
+  const bool ca=cieloChRun&&!chSelectiveHold&&!cieloChReturnPending&&!cieloChAwaitResponse&&!customResumePending&&!isolated315[1].waiting;
+  const bool pc=pa&&(!lastPvDesired||pd),cc=ca&&(!lastChDesired||cd);
+  const uint32_t sec=secondOfDay(),future=sec<86370?sec+30:86399;
+  const bool pt=pa&&(pc||cielo96::smooth317::delta(p,cielo96::smooth317::pv(profile.pv,profile.pvCount,future)));
+  const bool ct=ca&&(cc||cielo96::smooth317::delta(c,cielo96::smooth317::ch(profile.ch,profile.chCount,future)));
+  smoothTransition317=pt||ct;
+  const uint32_t pp=cielo96::smooth317::interval(pd,fast,(pt&&ct)||cadenceTrial15),cp=cielo96::smooth317::interval(cd,fast,(pt&&ct)||cadenceTrial15);
+  const bool pdue=pa&&(!lastPvDesired||(pc&&smooth317.due(0,now,pp))||cielo96::presence::refreshDue(now,lastPvDesiredAt));
+  const bool cdue=ca&&(!lastChDesired||(cc&&(!(c.r||c.g||c.b)||smooth317.due(1,now,cp)))||cielo96::presence::refreshDue(now,lastChDesiredAt));
+  if(!queue.busy()&&!queue.pending(cielo::ble::Device::PezVerde)&&!queue.pending(cielo::ble::Device::Chihiros)){
+   // CH zero is urgent; PV day recovery remains the independent legacy priority.
+   if(cdue&&cc&&!(c.r||c.g||c.b))normalPick317=1;
+   else if(pdue&&pvDayRecoveryPending)normalPick317=0;
+   else normalPick317=smooth317.choose(now,pdue,cdue,pc,cc);
+  }
+ }
  if(cieloPvRun && !pvOffObligation && !pezManual && !lab.txArmed && !queue.pending(cielo::ble::Device::PezVerde) &&
-    isolated315[0].permits(now) && (!isolated315[0].waiting||(!otaBusy&&otaTxn.phase==OtaPhase::Idle&&bleAlive)) && (cadenceDue||pvRetryDue315)){
+    isolated315[0].permits(now) && (!isolated315[0].waiting||(!otaBusy&&otaTxn.phase==OtaPhase::Idle&&bleAlive)) && ((smoothMode?normalPick317==0:cadenceDue)||pvRetryDue315)){
   const auto v=desiredPv();
   const bool changed=!lastPvDesired||memcmp(&v,&prevPv,sizeof(v))!=0;
   const bool heartbeat=cielo96::presence::refreshDue(now,lastPvDesiredAt); // comprobar BLE aun con RGB estable
   if(changed||heartbeat){
    if(queue.submit(cielo::ble::Device::PezVerde,cielo::ble::Action::Apply,
                    v.r,v.g,v.b,v.brightness,now,90000UL)){
-    prevPv=v;lastPvDesired=true;lastPvDesiredAt=now;cieloPvOrders++;
+    prevPv=v;lastPvDesired=true;lastPvDesiredAt=now;cieloPvOrders++;smooth317.poll(0,now);
    }
   }
  }
@@ -2884,7 +2946,7 @@ static void lightingTask(){
     !cieloChReturnPending && !cieloChAwaitResponse && !customResumePending &&
     !queue.pending(cielo::ble::Device::Chihiros) && isolated315[1].permits(now) &&
     (!isolated315[1].waiting||(!otaBusy&&otaTxn.phase==OtaPhase::Idle&&bleAlive)) &&
-    (cadenceDue||chRetryDue315||pvOffObligation)){
+    ((smoothMode?normalPick317==1:(cadenceDue||pvOffObligation))||chRetryDue315)){
   const auto v=desiredCh();
   const bool changed=!lastChDesired||memcmp(&v,&prevCh,sizeof(v))!=0;
   const bool heartbeat=cielo96::presence::refreshDue(now,lastChDesiredAt);
@@ -2896,7 +2958,7 @@ static void lightingTask(){
     cieloRequestReturn("NVS no disponible: controlar desde My Chihiros");
    }else if(queue.submit(cielo::ble::Device::Chihiros,cielo::ble::Action::Apply,
                    v.r,v.g,v.b,0,now,90000UL)){
-    prevCh=v;lastChDesired=true;lastChDesiredAt=now;cieloChOrders++;
+    prevCh=v;lastChDesired=true;lastChDesiredAt=now;cieloChOrders++;smooth317.poll(1,now);
    }
   }
  } // Sin cambio automatico a My Chihiros por horario.
@@ -2931,7 +2993,14 @@ static void bleTick(){
    isolated315[device].invalidate();
   const auto isolatedResult315=isolated315[device].complete(res.sequence,matched,res.success,now,urgentOff315);
   const bool autoResult315=isolatedResult315==cielo96::dev2::Result::Accepted||isolatedResult315==cielo96::dev2::Result::Failed;
-  delivery314[device].finish(res.sequence,matched,res.success&&isolatedResult315!=cielo96::dev2::Result::Stale,uptimeMillis64(),res.off_sent);
+  const auto oldAck317=delivery314[device].ack;
+  const bool hadAck317=delivery314[device].hasAck;
+  if(delivery314[device].finish(res.sequence,matched,res.success&&isolatedResult315!=cielo96::dev2::Result::Stale,uptimeMillis64(),res.off_sent)&&
+     (!hadAck317||!cielo96::health314::equivalent(oldAck317,delivery314[device].ack,device==0))){
+   const auto next=delivery314[device].ack;
+   const uint8_t a[]={oldAck317.r,oldAck317.g,oldAck317.b,oldAck317.brightness},b[]={next.r,next.g,next.b,next.brightness};
+   smooth317.ack(device,now);smooth317.trace(clockEvidenceTrusted()?uint32_t(time(nullptr)):0,now,res.duration_ms,device,hadAck317,a,b);
+  }
   if(matched&&isolatedResult315==cielo96::dev2::Result::Stale){
    if(device==0&&pvOffInFlightSeq==res.sequence){pvOffInFlightSeq=0;pvOffNextTry=now;}
    queue.cancel_pending(device?cielo::ble::Device::Chihiros:cielo::ble::Device::PezVerde);
@@ -3067,6 +3136,14 @@ static void bleTick(){
     (schedulerCH&&!chiManual&&!labTxEnabled());
   // A recovery command may have waited behind another radio operation. Refresh
   // the payload at dispatch; never replay a cached target across a curve boundary.
+  if(autoApply315&&!isolated315[d].waiting&&!(d==0&&pvOffObligation)&&!workLight.active()){
+   if(!clockEvidenceTrusted()||!cielo96::profileValid(profile)||otaBusy||otaTxn.phase!=OtaPhase::Idle){
+    queue.complete(cmd.sequence,false,now);queue.cancel_pending(cmd.device);
+    if(d)lastChDesired=false;else lastPvDesired=false;return;
+   }
+   if(d){const auto v=desiredCh();cmd.r=v.r;cmd.g=v.g;cmd.b=v.b;prevCh=v;lastChDesiredAt=now;}
+   else {const auto v=desiredPv();cmd.r=v.r;cmd.g=v.g;cmd.b=v.b;cmd.brightness=v.brightness;prevPv=v;lastPvDesiredAt=now;}
+  }
   if(autoApply315&&isolated315[d].waiting&&!(d==0&&pvOffObligation)){
    if(!clockEvidenceTrusted()||!cielo96::profileValid(profile)||otaBusy||otaTxn.phase!=OtaPhase::Idle||
       !isolated315[d].permits(now)){
@@ -3103,7 +3180,7 @@ static void bleTick(){
     }
     record("BLE_COLA_LLENA","No se envio comando al worker");
   }else if(cmd.action==cielo::ble::Action::Apply){
-   if(autoApply315)isolated315[d].dispatch(cmd.sequence);
+   if(autoApply315){isolated315[d].dispatch(cmd.sequence);smooth317.poll(d,now);}
    uint32_t queuedMs=0;const bool queueKnown=queue.active_age_ms(cmd.sequence,now,queuedMs);
    delivery314[d].dispatch(cmd.sequence,{cmd.r,cmd.g,cmd.b,cmd.brightness},uptimeMillis64(),profileControl314(d),queueKnown,queuedMs);
   }
@@ -3494,7 +3571,7 @@ void loop(){
     !queue.pending(cielo::ble::Device::PezVerde)&&!queue.pending(cielo::ble::Device::Chihiros)&&!customResumePending&&
     (!pvOffObligation||(pvSafety==PvSafetyState::OffGattOk&&int32_t(pvOffNextTry-millis())>10000))&&
     !pvDisconnectInterlock&&!isolated315[0].waiting&&!isolated315[1].waiting&&!cieloChReturnPending&&!cieloWatchdogTripped&&
-    millis()-lastScheduleAt<activeCadenceMs()-5000UL&&
+    !smoothTransition317&&millis()-lastScheduleAt<activeCadenceMs()-5000UL&&
     historyStore315.due(uptimeMillis64(),uint32_t(time(nullptr)))){
   size_t total=0,used=0;const bool space=esp_littlefs_info("spiffs",&total,&used)==ESP_OK&&total>=used&&total-used>=65536;
   historyStore315.checkpoint(dailyHistory314,uptimeMillis64(),uint32_t(time(nullptr)),space);

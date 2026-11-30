@@ -6,7 +6,7 @@ Does not compile firmware or exercise physical hardware.
 """
 import json,subprocess,concurrent.futures,tempfile,pathlib,sys,os
 os.chdir(pathlib.Path(__file__).resolve().parents[1])
-base=json.load(open('docs/VALIDACION_DEV2_FINAL.json')); tests=[x['test'] for x in base['tests']]+['test_history315.cpp','test_report315.cpp','test_report315_ui.js','test_dev3_contract.py']
+base=json.load(open('docs/VALIDACION_DEV2_FINAL.json')); tests=[x['test'] for x in base['tests']]+['test_history315.cpp','test_report315.cpp','test_report315_ui.js','test_dev3_contract.py','test_smooth317.cpp','test_smooth317_v5.py','test_smooth317_worker_runtime.py']
 mock={'test_rc5_3_5_fs_store','test_fs_active_guard','test_fs_v5_profile','test_storage_mount_probe','test_littlefs_readonly_probe','test_littlefs_posix'}
 def run(name):
  with tempfile.TemporaryDirectory() as d:

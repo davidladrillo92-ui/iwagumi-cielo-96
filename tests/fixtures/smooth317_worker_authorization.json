@@ -1,0 +1,26 @@
+{
+  "old_sha256": "103a99a27a0184620dbf8087d267eb6cd8f20a6993383f73da517468aa3b03be",
+  "new_sha256": "f45a4ec2bb6a3519063918af8fca78ac7ea99d2eec3ec8447f8e71f3638a8a07",
+  "reverse_edits": [
+    [
+      "#include \"cielo_codec.h\"\n#include \"cielo_smooth317.h\"",
+      "#include \"cielo_codec.h\""
+    ],
+    [
+      " bool manualEntered=false;\n bool chLevelsKnown317=false;uint8_t chRed317=0;",
+      " bool manualEntered=false;"
+    ],
+    [
+      "t.manualEntered=false;t.chLevelsKnown317=false;",
+      "t.manualEntered=false;"
+    ],
+    [
+      " const uint8_t levels[3]={c.r,c.g,c.b};\n // Only use fully accepted previous RGB to choose frame order. Always transmit\n // all three channels, preserving reassertion and recovery semantics of 3.15.\n const bool known=t.chLevelsKnown317;const uint8_t oldRed=t.chRed317;\n t.chLevelsKnown317=false;\n for(uint8_t slot=0;slot<3;slot++){\n  const uint8_t channel=smooth317::channelAt(known,oldRed,c.r,slot);\n  if(!codec::ch_manual(channel,levels[channel],chMessageId,frame,sizeof(frame),size)){\n   err=\"CH_RGB_ENCODE\";return false;\n  }\n  if(!put(t,frame,size,err))return false;\n }\n t.chRed317=c.r;t.chLevelsKnown317=true;\n return true;",
+      " const uint8_t levels[3]={c.r,c.g,c.b};\n for(uint8_t channel=0;channel<3;channel++){\n  if(!codec::ch_manual(channel,levels[channel],chMessageId,frame,sizeof(frame),size)){\n   err=\"CH_RGB_ENCODE\";return false;\n  }\n  if(!put(t,frame,size,err))return false;\n }\n return true;"
+    ],
+    [
+      "if(!put(t,frame,size,err))return false;\n  t.manualEntered=true;",
+      "if(!put(t,frame,size,err))return false;t.manualEntered=true;"
+    ]
+  ]
+}

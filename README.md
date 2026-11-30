@@ -22,3 +22,6 @@ Ver `docs/RECOVERY3_15_DEV3_FINAL_20261126.md` y `docs/VALIDACION_DEV3_FINAL.jso
 
 ## Candidate 27/11/2026
 Integra DEV1 REV3, DEV2 FINAL y DEV3 FINAL de forma acumulativa. Compilación y navegador mediante CI, hardware pendiente. No se habilita el ensayo óptico nocturno sin validación física.
+
+## Recovery 3.17 Audited Candidate — 01/12/2026
+Auditoría del repositorio original, interpolación subminuto, planificación 10/15/30s, separación de cambios y orden cromático de Chihiros recuperado con reenvío completo. Ver `docs/RECOVERY317_AUDITORIA_20261201.md`. No instalar sin compilación y validación física; conservar Recovery 3.15.

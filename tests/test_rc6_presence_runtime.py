@@ -18,17 +18,17 @@ std::atomic<int> connectState[2]{};int lastStackError[2]{};
 struct CallbackCounter {std::atomic<uint32_t> connected{0},disconnected{0},lastConnect{0},lastDisconnect{0};};
 CallbackCounter callbackCounters[2]{};
 std::atomic<uint32_t> unexpectedLoss[2]{},lastUnexpectedLoss[2]{};
-struct Target {BLEClient*client=nullptr;void*writer=nullptr;bool manualEntered=false,pvOn=false;} targets[2];
+struct Target {BLEClient*client=nullptr;void*writer=nullptr;bool manualEntered=false,pvOn=false,chLevelsKnown317=false;} targets[2];
 '''
 main=r'''
 int main(){
  BLEClient pv,ch;ch.live=true;int writer=0;
- targets[0]={&pv,&writer,true,true};targets[1]={&ch,&writer,true,true};
+ targets[0]={&pv,&writer,true,true,true};targets[1]={&ch,&writer,true,true,true};
  shared[0].connected=shared[1].connected=true;
  reconcileLinks();
  assert(!shared[0].connected&&shared[0].lastDisconnect==12345);
- assert(!targets[0].writer&&!targets[0].manualEntered&&!targets[0].pvOn);
- assert(shared[1].connected&&targets[1].writer&&targets[1].pvOn);
+ assert(!targets[0].writer&&!targets[0].manualEntered&&!targets[0].pvOn&&!targets[0].chLevelsKnown317);
+ assert(shared[1].connected&&targets[1].writer&&targets[1].pvOn&&targets[1].chLevelsKnown317);
  LinkCallbacks cb(1);cb.onDisconnect(&ch);
  assert(!shared[1].connected);
  assert(shared[1].lastDisconnect==12345);
