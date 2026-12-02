@@ -14,11 +14,15 @@ inline cielo::PvValue pv(const cielo::PvPoint* p,size_t n,uint32_t s){
 inline cielo::ChiValue ch(const cielo::ChiPoint* p,size_t n,uint32_t s){
  if(s>86400UL)return {0,0,0};
  auto v=cielo::atSecond(p,n,s);auto m=cielo::at(p,n,s/60);
- // The V5 direct lunar step exists at 22:58->22:59 in gen22, and at
- // 22:59->23:00 in the older fixture. Match exact adjacent values, not just time.
- if((s/60==1378||s/60==1379)&&cielo::valid(p,n)){
+ // V5 low-light steps: hold the stored RGB until the next point's minute.
+ // 10 is the boundary; all higher/coloured transitions retain 3.17 behaviour.
+ if(cielo::valid(p,n)){
+  const auto step=[](const cielo::ChiPoint& x){return (x.r==x.g&&x.g==x.b&&x.r<=10)||(x.r==1&&x.g==1&&x.b==2);};
   for(size_t i=0;i+1<n;++i){const auto& a=p[i];const auto& b=p[i+1];
-   if(a.minute==s/60&&b.minute==a.minute+1&&a.r==2&&a.g==2&&a.b==2&&b.r==1&&b.g==1&&b.b==2)return {2,2,2};
+   if(s>=uint32_t(a.minute)*60UL&&s<uint32_t(b.minute)*60UL){
+    if(step(a)&&step(b))return {a.r,a.g,a.b};
+    break;
+   }
   }
  }
  if(!(m.r||m.g||m.b)||!(v.r||v.g||v.b))return m;
